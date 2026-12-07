@@ -2,7 +2,7 @@
 
 The `BabDev\WebSocket\Server\WebSocket\Middleware\EstablishWebSocketConnection` class is a [server middleware](/open-source/packages/websocket-server/docs/1.x/middleware) which is used to establish the client websocket connection by sending the appropriate HTTP response.
 
-The middleware also allows enabling a keepalive ping-pong for the server.
+The middleware also allows enabling a keepalive ping-pong for the server, and a close handshake timeout for connections closed by the server.
 
 ## Sub-Protocol Negotiation
 
@@ -60,6 +60,26 @@ When a limit is `null` (the default), the default of the `ratchet/rfc6455` packa
 ## Closing All Connections
 
 The middleware's `closeAllConnections()` method closes every established WebSocket connection with a close frame, using the "1001 Going Away" status code by default. This is used to close connections cleanly when the server is shutting down (see the [graceful shutdown](/open-source/packages/websocket-server/docs/1.x/architecture#graceful-shutdown) section from the architecture documentation).
+
+## Close Handshake Timeout
+
+By default, when the server closes a connection (for example, with the `closeAllConnections()` method or when the keepalive closes an unresponsive connection), the close frame is sent and the underlying connection is closed straight away. The client's own close frame, which [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455#section-7.1.1) expects in answer, then reaches a closed socket. A client connected directly to the server still sees a clean close, but a client behind an intermediary such as a load balancer or reverse proxy may instead see an abnormal closure (code 1006), because the intermediary receives a connection reset before it has passed the close frame on.
+
+When the close handshake timeout is enabled, a connection closed by the server is left open until the client answers with its close frame, and is closed when the timeout expires if the client does not answer. Messages received from the client in the meantime are discarded. A close started by the client is answered and closed immediately either way.
+
+To enable the close handshake timeout, use the middleware's `enableCloseHandshakeTimeout()` method, providing it the event loop and the timeout in seconds (defaults to 2); the timeout applies to connections opened after it is enabled:
+
+```php
+<?php declare(strict_types=1);
+
+use BabDev\WebSocket\Server\WebSocket\Middleware\EstablishWebSocketConnection;
+use React\EventLoop\Loop;
+
+$middleware = new EstablishWebSocketConnection($decoratedMiddleware);
+$middleware->enableCloseHandshakeTimeout(Loop::get(), 2.0);
+```
+
+When using the `BabDev\WebSocket\Server\Application` class, the close handshake timeout is disabled by default and can be enabled with the `withCloseHandshakeTimeout()` method. When shutting down the server, keep the timeout shorter than the shutdown timeout, which still closes any connection left open when it expires.
 
 ## Position in Middleware Stack
 

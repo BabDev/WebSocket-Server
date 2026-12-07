@@ -20,6 +20,7 @@ use BabDev\WebSocket\Server\WAMP\Middleware\DispatchMessageToHandler;
 use BabDev\WebSocket\Server\WAMP\Middleware\ParseWAMPMessage;
 use BabDev\WebSocket\Server\WAMP\Middleware\UpdateTopicSubscriptions;
 use BabDev\WebSocket\Server\WAMP\TopicRegistry;
+use BabDev\WebSocket\Server\WebSocket\Exception\InvalidCloseHandshakeTimeout;
 use BabDev\WebSocket\Server\WebSocket\Middleware\EstablishWebSocketConnection;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\Log\LoggerInterface;
@@ -74,6 +75,8 @@ final class Application
      * @var positive-int|null
      */
     private ?int $keepAliveInterval = null;
+
+    private ?float $closeHandshakeTimeout = null;
 
     /**
      * @var list<non-empty-string>
@@ -169,6 +172,10 @@ final class Application
             $middleware->enableKeepAlive($this->loop, $this->keepAliveInterval);
         }
 
+        if (null !== $this->closeHandshakeTimeout) {
+            $middleware->enableCloseHandshakeTimeout($this->loop, $this->closeHandshakeTimeout);
+        }
+
         if ($this->sessionFactory instanceof SessionFactoryInterface) {
             $middleware = new InitializeSession($middleware, $this->sessionFactory, $this->optionsHandler ?? new IniOptionsHandler());
         }
@@ -243,6 +250,23 @@ final class Application
     public function withKeepAlive(int $interval = 30): self
     {
         $this->keepAliveInterval = $interval;
+
+        return $this;
+    }
+
+    /**
+     * Sets the number of seconds the server waits for a client to answer a close frame sent by the server before the
+     * connection is closed, or null to close the connection as soon as the close frame is sent.
+     *
+     * @throws InvalidCloseHandshakeTimeout if the timeout is not a positive number
+     */
+    public function withCloseHandshakeTimeout(?float $timeout): self
+    {
+        if (null !== $timeout && $timeout <= 0) {
+            throw new InvalidCloseHandshakeTimeout($timeout, \sprintf('The close handshake timeout must be a positive number, %s given.', $timeout));
+        }
+
+        $this->closeHandshakeTimeout = $timeout;
 
         return $this;
     }

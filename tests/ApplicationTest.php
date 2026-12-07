@@ -11,6 +11,7 @@ use BabDev\WebSocket\Server\WAMP\MessageType;
 use BabDev\WebSocket\Server\WAMP\Topic;
 use BabDev\WebSocket\Server\WAMP\WAMPConnection;
 use BabDev\WebSocket\Server\WAMP\WAMPMessageRequest;
+use BabDev\WebSocket\Server\WebSocket\Exception\InvalidCloseHandshakeTimeout;
 use PHPUnit\Framework\Attributes\TestDox;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
@@ -376,5 +377,13 @@ final class ApplicationTest extends TestCase
         stream_set_blocking($client, false);
 
         return $client;
+    }
+
+    #[TestDox('Rejects a close handshake timeout which is not a positive number')]
+    public function testCloseHandshakeTimeoutMustBePositive(): void
+    {
+        $this->expectException(InvalidCloseHandshakeTimeout::class);
+
+        new Application("unix://{$this->socketPath}", [], $this->createStub(LoopInterface::class))->withCloseHandshakeTimeout(-1.0);
     }
 }

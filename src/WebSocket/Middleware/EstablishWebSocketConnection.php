@@ -8,6 +8,7 @@ use BabDev\WebSocket\Server\Http\Exception\MissingRequest;
 use BabDev\WebSocket\Server\Http\Middleware\ParseHttpRequest;
 use BabDev\WebSocket\Server\ServerMiddleware;
 use BabDev\WebSocket\Server\WebSocket\DefaultWebSocketConnection;
+use BabDev\WebSocket\Server\WebSocket\Exception\InvalidCloseHandshakeTimeout;
 use BabDev\WebSocket\Server\WebSocket\Exception\InvalidEncoding;
 use BabDev\WebSocket\Server\WebSocket\WebSocketConnection;
 use BabDev\WebSocket\Server\WebSocket\WebSocketConnectionContext;
@@ -28,7 +29,8 @@ use React\EventLoop\TimerInterface;
 
 /**
  * The establish websocket connection server middleware sends the HTTP response for the connection to establish the
- * websocket connection and processes the keepalive ping-pong messages when the feature is enabled.
+ * websocket connection, processes the keepalive ping-pong messages when the feature is enabled, and completes the close
+ * handshake for connections closed by the server when the close handshake timeout is enabled.
  */
 final class EstablishWebSocketConnection implements ServerMiddleware
 {
@@ -47,6 +49,10 @@ final class EstablishWebSocketConnection implements ServerMiddleware
     private ?LoopInterface $keepAliveLoop = null;
 
     private ?TimerInterface $keepAliveTimer = null;
+
+    private ?LoopInterface $closeHandshakeLoop = null;
+
+    private ?float $closeHandshakeTimeout = null;
 
     /**
      * @param int<0, max>|null $maxMessagePayloadSize
@@ -101,17 +107,22 @@ final class EstablishWebSocketConnection implements ServerMiddleware
             return;
         }
 
-        $decoratedConnection = new DefaultWebSocketConnection($connection);
+        $decoratedConnection = new DefaultWebSocketConnection($connection, $this->closeHandshakeLoop, $this->closeHandshakeTimeout);
 
         $buffer = new MessageBuffer(
             new CloseFrameChecker(),
             function (MessageInterface $message) use ($decoratedConnection): void {
+                // Data still arriving while the connection waits for the client's close frame is discarded
+                if (true === $decoratedConnection->getAttributeStore()->get(AttributeKey::WEBSOCKET_CLOSING, false)) {
+                    return;
+                }
+
                 $this->middleware->onMessage($decoratedConnection, $message->getPayload());
             },
             function (FrameInterface $frame) use ($decoratedConnection): void {
                 switch ($frame->getOpCode()) {
                     case Frame::OP_CLOSE:
-                        $decoratedConnection->close($frame);
+                        $decoratedConnection->onCloseFrame($frame);
 
                         break;
 
@@ -140,7 +151,10 @@ final class EstablishWebSocketConnection implements ServerMiddleware
      */
     public function onMessage(Connection $connection, string $data): void
     {
-        if (true === $connection->getAttributeStore()->get(AttributeKey::WEBSOCKET_CLOSING, false)) {
+        $attributeStore = $connection->getAttributeStore();
+
+        // A connection closed by the server still reads data until the client's close frame arrives
+        if (true === $attributeStore->get(AttributeKey::WEBSOCKET_CLOSING, false) && !$attributeStore->has(AttributeKey::WEBSOCKET_AWAITING_CLOSE)) {
             return;
         }
 
@@ -156,6 +170,10 @@ final class EstablishWebSocketConnection implements ServerMiddleware
             $context = $this->connections[$connection];
             $this->connections->offsetUnset($connection);
             $this->pingedConnections->offsetUnset($context->connection);
+
+            if ($context->connection instanceof DefaultWebSocketConnection) {
+                $context->connection->cancelCloseHandshakeTimeout();
+            }
 
             $this->middleware->onClose($context->connection);
         }
@@ -210,6 +228,24 @@ final class EstablishWebSocketConnection implements ServerMiddleware
 
         $this->keepAliveLoop = $loop;
         $this->keepAliveTimer = $loop->addPeriodicTimer($interval, $this->sendKeepAlivePings(...));
+    }
+
+    /**
+     * Enables the close handshake timeout, so a connection closed by the server waits for the client to answer with its
+     * own close frame before the underlying connection is closed, up to the given number of seconds.
+     *
+     * The timeout applies to connections opened after it is enabled.
+     *
+     * @throws InvalidCloseHandshakeTimeout if the timeout is not a positive number
+     */
+    public function enableCloseHandshakeTimeout(LoopInterface $loop, float $timeout = 2.0): void
+    {
+        if ($timeout <= 0) {
+            throw new InvalidCloseHandshakeTimeout($timeout, \sprintf('The close handshake timeout must be a positive number, %s given.', $timeout));
+        }
+
+        $this->closeHandshakeLoop = $loop;
+        $this->closeHandshakeTimeout = $timeout;
     }
 
     private function onPong(FrameInterface $frame, WebSocketConnection $connection): void

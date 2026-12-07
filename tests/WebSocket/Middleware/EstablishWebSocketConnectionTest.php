@@ -7,6 +7,7 @@ use BabDev\WebSocket\Server\Connection\ArrayAttributeStore;
 use BabDev\WebSocket\Server\Http\Exception\MissingRequest;
 use BabDev\WebSocket\Server\ServerMiddleware;
 use BabDev\WebSocket\Server\Tests\Fixtures\RecordingConnection;
+use BabDev\WebSocket\Server\WebSocket\Exception\InvalidCloseHandshakeTimeout;
 use BabDev\WebSocket\Server\WebSocket\Middleware\EstablishWebSocketConnection;
 use BabDev\WebSocket\Server\WebSocket\WebSocketConnection;
 use GuzzleHttp\Psr7\Response;
@@ -411,6 +412,70 @@ final class EstablishWebSocketConnectionTest extends TestCase
         }
     }
 
+    #[TestDox('Completes the close handshake when the client answers a close started by the server')]
+    public function testCloseHandshakeCompletesWhenTheClientAnswers(): void
+    {
+        [$middleware, $canceledTimers] = $this->createMiddlewareWithCloseHandshakeTimeout($this->createStub(ServerMiddleware::class));
+
+        $connection = $this->openConnection($middleware);
+
+        $middleware->closeAllConnections();
+
+        $this->assertSame(Frame::OP_CLOSE, $this->getOpcode($this->lastSent($connection)));
+        $this->assertSame(0, $connection->closeCount, 'The connection should stay open until the client answers.');
+
+        $answer = new Frame(pack('n', Frame::CLOSE_GOING_AWAY), true, Frame::OP_CLOSE);
+        $answer->maskPayload();
+
+        $middleware->onMessage($connection, $answer->getContents());
+
+        $this->assertSame(1, $connection->closeCount);
+        $this->assertSame(1, $canceledTimers->value);
+    }
+
+    #[TestDox('Discards messages received while waiting for the client to answer a close started by the server')]
+    public function testCloseHandshakeDiscardsMessages(): void
+    {
+        /** @var MockObject&ServerMiddleware $decoratedMiddleware */
+        $decoratedMiddleware = $this->createMock(ServerMiddleware::class);
+        $decoratedMiddleware->expects($this->never())
+            ->method('onMessage');
+
+        [$middleware] = $this->createMiddlewareWithCloseHandshakeTimeout($decoratedMiddleware);
+
+        $connection = $this->openConnection($middleware);
+
+        $middleware->closeAllConnections();
+
+        $message = new Frame('Hello World!');
+        $message->maskPayload();
+
+        $middleware->onMessage($connection, $message->getContents());
+
+        $this->assertSame(0, $connection->closeCount);
+    }
+
+    #[TestDox('Cancels the close handshake timeout when the connection closes while waiting for the client')]
+    public function testCloseHandshakeTimeoutIsCanceledWhenConnectionClosed(): void
+    {
+        [$middleware, $canceledTimers] = $this->createMiddlewareWithCloseHandshakeTimeout($this->createStub(ServerMiddleware::class));
+
+        $connection = $this->openConnection($middleware);
+
+        $middleware->closeAllConnections();
+        $middleware->onClose($connection);
+
+        $this->assertSame(1, $canceledTimers->value);
+    }
+
+    #[TestDox('Rejects a close handshake timeout which is not a positive number')]
+    public function testCloseHandshakeTimeoutMustBePositive(): void
+    {
+        $this->expectException(InvalidCloseHandshakeTimeout::class);
+
+        new EstablishWebSocketConnection($this->createStub(ServerMiddleware::class))->enableCloseHandshakeTimeout($this->createStub(LoopInterface::class), 0.0);
+    }
+
     /**
      * @return array{EstablishWebSocketConnection, callable(): void}
      */
@@ -469,5 +534,33 @@ final class EstablishWebSocketConnectionTest extends TestCase
     private function getPayload(string $frame): string
     {
         return substr($frame, 2, \ord($frame[1]) & 0x7F);
+    }
+
+    /**
+     * @return array{EstablishWebSocketConnection, object{value: int}}
+     */
+    private function createMiddlewareWithCloseHandshakeTimeout(ServerMiddleware $decoratedMiddleware): array
+    {
+        $canceledTimers = new class {
+            public int $value = 0;
+        };
+
+        $loop = $this->createStub(LoopInterface::class);
+        $loop->method('addTimer')
+            ->willReturn($this->createStub(TimerInterface::class));
+
+        $loop->method('cancelTimer')
+            ->willReturnCallback(static function () use ($canceledTimers): void {
+                ++$canceledTimers->value;
+            });
+
+        $negotiator = $this->createStub(NegotiatorInterface::class);
+        $negotiator->method('handshake')
+            ->willReturn(new Response(101, ['Upgrade' => 'websocket', 'Connection' => 'Upgrade']));
+
+        $middleware = new EstablishWebSocketConnection($decoratedMiddleware, $negotiator);
+        $middleware->enableCloseHandshakeTimeout($loop);
+
+        return [$middleware, $canceledTimers];
     }
 }

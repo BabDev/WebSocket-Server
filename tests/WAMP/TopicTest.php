@@ -42,8 +42,13 @@ final class TopicTest extends TestCase
 
         $this->assertCount(3, $this->topic);
 
+        // @phpstan-ignore-next-line method.resultUnused
         $this->topic->has($connection1);
+
+        // @phpstan-ignore-next-line method.resultUnused
         $this->topic->has($connection2);
+
+        // @phpstan-ignore-next-line method.resultUnused
         $this->topic->has($connection3);
 
         $this->topic->remove($connection1);

@@ -520,10 +520,33 @@ final class ReactPhpServerTest extends TestCase
         fclose($client);
     }
 
+    #[TestDox('Leaves connections waiting for a WebSocket close handshake open until the shutdown timeout expires')]
+    public function testShutdownLeavesConnectionsAwaitingTheCloseHandshakeOpen(): void
+    {
+        [$server, $port, $closedCount] = $this->createServerForShutdown(sendOnOpen: false, awaitingClose: true);
+
+        // The client never answers, so the connection is only closed by the shutdown timeout
+        $client = stream_socket_client("tcp://127.0.0.1:{$port}");
+
+        $this->assertIsResource($client);
+
+        $this->tickLoop(Loop::get());
+
+        $elapsed = $this->runLoopUntilStopped(static function () use ($server): void {
+            $server->shutdown(0.1);
+        });
+
+        $this->assertSame(1, $closedCount->value, 'The connection should be closed.');
+        $this->assertGreaterThanOrEqual(0.1, $elapsed, 'The connection should be left open for its close handshake.');
+        $this->assertLessThan(1.0, $elapsed);
+
+        fclose($client);
+    }
+
     /**
      * @return array{ReactPhpServer, int, object{value: int}}
      */
-    private function createServerForShutdown(bool $sendOnOpen): array
+    private function createServerForShutdown(bool $sendOnOpen, bool $awaitingClose = false): array
     {
         // The connections are made to this test's server, not the one created in setUp()
         $this->middleware->expects($this->never())
@@ -545,7 +568,11 @@ final class ReactPhpServerTest extends TestCase
 
         $middleware = $this->createStub(ServerMiddleware::class);
         $middleware->method('onOpen')
-            ->willReturnCallback(static function (Connection $connection) use ($sendOnOpen): void {
+            ->willReturnCallback(static function (Connection $connection) use ($sendOnOpen, $awaitingClose): void {
+                if ($awaitingClose) {
+                    $connection->getAttributeStore()->set('websocket.awaiting_close', true);
+                }
+
                 if ($sendOnOpen) {
                     for ($i = 0; $i < 64; ++$i) {
                         $connection->send(str_repeat('a', 65536));

@@ -17,6 +17,7 @@ final class AttributeKey
     public const string WAMP_PREFIXES = 'wamp.prefixes';
     public const string WAMP_SESSION_ID = 'wamp.session_id';
     public const string WAMP_SUBSCRIPTIONS = 'wamp.subscriptions';
+    public const string WEBSOCKET_AWAITING_CLOSE = 'websocket.awaiting_close';
     public const string WEBSOCKET_CLOSING = 'websocket.closing';
 
     private function __construct() {}

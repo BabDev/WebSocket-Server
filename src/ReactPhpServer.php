@@ -29,7 +29,7 @@ final class ReactPhpServer implements Server
     private readonly LoopInterface $loop;
 
     /**
-     * @var \SplObjectStorage<ConnectionInterface, null>
+     * @var \SplObjectStorage<ConnectionInterface, Connection>
      */
     private readonly \SplObjectStorage $connections;
 
@@ -73,7 +73,19 @@ final class ReactPhpServer implements Server
         $this->socket->close();
 
         // Closing a connection removes it from the storage, so the connections are copied before iterating
-        foreach (iterator_to_array($this->connections, false) as $connection) {
+        $openConnections = [];
+
+        foreach ($this->connections as $connection) {
+            $openConnections[] = [$connection, $this->connections[$connection]];
+        }
+
+        foreach ($openConnections as [$connection, $decoratedConnection]) {
+            // A WebSocket connection waiting for the client to answer its close frame closes itself, the timeout below
+            // still applies if the client does not answer
+            if ($decoratedConnection->getAttributeStore()->has(AttributeKey::WEBSOCKET_AWAITING_CLOSE)) {
+                continue;
+            }
+
             $connection->end();
         }
 
@@ -117,7 +129,7 @@ final class ReactPhpServer implements Server
             },
         );
 
-        $this->connections->offsetSet($connection);
+        $this->connections->offsetSet($connection, $decoratedConnection);
 
         $connection->on(
             'close',
